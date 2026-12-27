@@ -8,502 +8,667 @@ using Zizukuru.Core;
 
 namespace Zizukuru.IOS
 {
+    /// <summary>
+    /// 主界面：顶部（设置 / 字码 / 导出）、画布、部件库（搜索输入 + 10 类字符集 + 字符网格）、底部工具栏。
+    /// 布局全部手写 frame，避免 Auto Layout 在中文长文案切换语言时炸约束。
+    /// </summary>
     public class MainViewController : UIViewController
     {
-        private readonly UIColor _bg = UIColor.FromRGB(250, 249, 247);
-        private readonly UIColor _ink = UIColor.FromRGB(28, 28, 34);
-        private readonly UIColor _accent = UIColor.FromRGB(47, 111, 232);
+        private static readonly UIColor Bg = UIColor.FromRGB(250, 249, 247);
+        private static readonly UIColor Ink = UIColor.FromRGB(28, 28, 34);
+        private static readonly UIColor Accent = UIColor.FromRGB(47, 111, 232);
+        private static readonly UIColor Line = UIColor.FromRGB(233, 229, 222);
+
+        private readonly BoardModel _model = new BoardModel();
 
         private CanvasView _canvas;
-        private UIScrollView _catScroll;
-        private UIScrollView _charScroll;
-        private UILabel _codeLabel;
-        private UILabel _hintLabel;
+        private UILabel _title;
+        private UILabel _status;
+        private UIButton _settingsBtn, _codeBtn, _exportBtn;
+        private UITextField _input;
+        private UIButton _addBtn;
+        private UIScrollView _catScroll, _charScroll, _toolScroll;
 
         private readonly List<UIButton> _catButtons = new List<UIButton>();
-        private string _cat = Charsets.Order[0];
-        private nfloat _lastLayoutWidth = -1;
+        private readonly List<UIButton> _charButtons = new List<UIButton>();
+        private readonly List<string> _charItems = new List<string>();
+        private int _catIndex = 0;
+
+        private UIButton _toolSelect, _toolCrop, _toolFlipH, _toolFlipV, _toolColor, _toolOutline;
+        private UIButton _toolUndo, _toolRedo, _toolCopy, _toolPaste, _toolDelete, _toolClear, _toolMulti, _toolImage;
+
+        private UIImagePickerController _picker;
 
         public override void ViewDidLoad()
         {
             base.ViewDidLoad();
-            View.BackgroundColor = _bg;
+            View.BackgroundColor = Bg;
 
+            LoadPrefs();
             BuildHeader();
             BuildCanvas();
-            BuildCategoryBar();
-            BuildCharGrid();
-            BuildCodeBar();
+            BuildPalette();
             BuildToolbar();
 
-            _canvas.Changed += (s, e) => UpdateCodeLabel();
-            UpdateCodeLabel();
+            ApplyLang();
             ReloadChars();
+            _canvas.Refresh();
         }
 
-        public override void ViewDidLayoutSubviews()
+        public override UIStatusBarStyle PreferredStatusBarStyle() => UIStatusBarStyle.DarkContent;
+
+        // ---------------- 偏好 ----------------
+
+        private void LoadPrefs()
         {
-            base.ViewDidLayoutSubviews();
-            if (Math.Abs((double)_charScroll.Bounds.Width - (double)_lastLayoutWidth) > 0.5)
-            {
-                _lastLayoutWidth = _charScroll.Bounds.Width;
-                ReloadChars();
-            }
+            var d = NSUserDefaults.StandardUserDefaults;
+            string lang = d.StringForKey("lang");
+            if (!string.IsNullOrEmpty(lang)) Lang.Mode = Lang.FromCode(lang);
+            string font = d.StringForKey("font");
+            if (!string.IsNullOrEmpty(font)) GlyphFont.Global = font;
+            _model.Mode = Lang.Mode;
+            _model.Outline = d.BoolForKey("outline");
         }
 
-        // ---------- 顶部 ----------
+        private void SavePrefs()
+        {
+            var d = NSUserDefaults.StandardUserDefaults;
+            d.SetString(Lang.Code(Lang.Mode), "lang");
+            d.SetString(GlyphFont.Global ?? "", "font");
+            d.SetBool(_model.Outline, "outline");
+        }
+
+        // ---------------- 顶部 ----------------
 
         private void BuildHeader()
         {
-            var title = new UILabel
+            _title = new UILabel
             {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                Text = "造字器",
                 Font = UIFont.BoldSystemFontOfSize(20),
-                TextColor = _ink,
+                TextColor = Ink,
+                Lines = 1,
             };
 
-            var sub = new UILabel
+            _status = new UILabel
             {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                Text = "iOS · 2.4.3",
-                Font = UIFont.SystemFontOfSize(11),
+                Font = UIFont.SystemFontOfSize(10),
                 TextColor = UIColor.FromRGB(146, 141, 133),
+                Lines = 1,
             };
 
-            var codeBtn = SmallButton("字码", ShowCodeSheet);
-            var exportBtn = SmallButton("导出", ExportPng);
+            _settingsBtn = SmallButton("设置", OpenSettings);
+            _codeBtn = SmallButton("字码", ShowCodeSheet);
+            _exportBtn = SmallButton("导出", ShowExport);
 
-            View.AddSubviews(title, sub, codeBtn, exportBtn);
-
-            var g = View.SafeAreaLayoutGuide;
-            NSLayoutConstraint.ActivateConstraints(new[]
-            {
-                title.TopAnchor.ConstraintEqualTo(g.TopAnchor, 6f),
-                title.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor, 16f),
-
-                sub.LeadingAnchor.ConstraintEqualTo(title.TrailingAnchor, 8f),
-                sub.BottomAnchor.ConstraintEqualTo(title.BottomAnchor, -2f),
-
-                exportBtn.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor, -16f),
-                exportBtn.CenterYAnchor.ConstraintEqualTo(title.CenterYAnchor),
-                exportBtn.HeightAnchor.ConstraintEqualTo(30f),
-                exportBtn.WidthAnchor.ConstraintEqualTo(60f),
-
-                codeBtn.TrailingAnchor.ConstraintEqualTo(exportBtn.LeadingAnchor, -8f),
-                codeBtn.CenterYAnchor.ConstraintEqualTo(title.CenterYAnchor),
-                codeBtn.HeightAnchor.ConstraintEqualTo(30f),
-                codeBtn.WidthAnchor.ConstraintEqualTo(60f),
-            });
+            View.AddSubviews(_title, _status, _settingsBtn, _codeBtn, _exportBtn);
         }
 
-        // ---------- 画布 ----------
+        private UIButton SmallButton(string title, Action onTap)
+        {
+            var b = UIButton.FromType(UIButtonType.System);
+            b.SetTitle(title, UIControlState.Normal);
+            b.SetTitleColor(Accent, UIControlState.Normal);
+            b.TitleLabel.Font = UIFont.SystemFontOfSize(14, UIFontWeight.Medium);
+            b.BackgroundColor = UIColor.White;
+            b.Layer.CornerRadius = 8f;
+            b.Layer.BorderWidth = 1f;
+            b.Layer.BorderColor = Line.CGColor;
+            b.ContentEdgeInsets = new UIEdgeInsets(6, 12, 6, 12);
+            if (onTap != null) b.TouchUpInside += (s, e) => onTap();
+            return b;
+        }
+
+        // ---------------- 画布 ----------------
 
         private void BuildCanvas()
         {
-            _canvas = new CanvasView { TranslatesAutoresizingMaskIntoConstraints = false };
-            View.AddSubview(_canvas);
-
-            var g = View.SafeAreaLayoutGuide;
-            NSLayoutConstraint.ActivateConstraints(new[]
+            _canvas = new CanvasView { Model = _model };
+            _canvas.Edited += (s, e) => UpdateStatus();
+            _model.Changed += (s, e) =>
             {
-                _canvas.TopAnchor.ConstraintEqualTo(g.TopAnchor, 44f),
-                _canvas.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor),
-                _canvas.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor),
-                _canvas.HeightAnchor.ConstraintEqualTo(_canvas.WidthAnchor),
-            });
+                _canvas.Refresh();
+                UpdateStatus();
+            };
+            View.AddSubview(_canvas);
         }
 
-        // ---------- 字符集分类 ----------
+        // ---------------- 部件库 ----------------
 
-        private void BuildCategoryBar()
+        private void BuildPalette()
         {
-            _catScroll = new UIScrollView
+            _input = new UITextField
             {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                ShowsHorizontalScrollIndicator = false,
+                BorderStyle = UITextBorderStyle.RoundedRect,
+                BackgroundColor = UIColor.White,
+                Font = UIFont.SystemFontOfSize(14),
+                LeftView = new UIView(new CGRect(0, 0, 8, 10)),
+                LeftViewMode = UITextFieldViewMode.Always,
             };
-            View.AddSubview(_catScroll);
+            _input.ReturnKeyType = UIReturnKeyType.Done;
+            _input.EditingDidEndOnExit += (s, e) => AddFromInput();
 
-            var stack = new UIStackView
-            {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                Axis = UILayoutConstraintAxis.Horizontal,
-                Spacing = 6,
-                Alignment = UIStackViewAlignment.Center,
-            };
-            _catScroll.AddSubview(stack);
+            _addBtn = SmallButton("添加", AddFromInput);
 
-            foreach (var name in Charsets.Order)
+            _catScroll = new UIScrollView { ShowsHorizontalScrollIndicator = false, BackgroundColor = UIColor.Clear };
+            _charScroll = new UIScrollView { ShowsHorizontalScrollIndicator = false, BackgroundColor = UIColor.Clear };
+
+            View.AddSubviews(_input, _addBtn, _catScroll, _charScroll);
+
+            for (int i = 0; i < Charsets.Order.Length; i++)
             {
-                var chip = Chip(name);
-                chip.TouchUpInside += (s, e) =>
-                {
-                    _cat = ((UIButton)s).Title(UIControlState.Normal);
-                    ReloadChars();
-                    UpdateCategoryHighlight();
-                };
-                _catButtons.Add(chip);
-                stack.AddArrangedSubview(chip);
+                int idx = i;
+                var b = ChipButton(Charsets.Order[i]);
+                b.TouchUpInside += (s, e) => { _catIndex = idx; ReloadChars(); UpdateCategoryHighlight(); };
+                _catButtons.Add(b);
+                _catScroll.AddSubview(b);
             }
-
-            NSLayoutConstraint.ActivateConstraints(new[]
-            {
-                _catScroll.TopAnchor.ConstraintEqualTo(_canvas.BottomAnchor, 8f),
-                _catScroll.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor, 12f),
-                _catScroll.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor, -12f),
-                _catScroll.HeightAnchor.ConstraintEqualTo(30f),
-
-                stack.TopAnchor.ConstraintEqualTo(_catScroll.FrameLayoutGuide.TopAnchor),
-                stack.BottomAnchor.ConstraintEqualTo(_catScroll.FrameLayoutGuide.BottomAnchor),
-                stack.LeadingAnchor.ConstraintEqualTo(_catScroll.ContentLayoutGuide.LeadingAnchor),
-                stack.TrailingAnchor.ConstraintEqualTo(_catScroll.ContentLayoutGuide.TrailingAnchor),
-            });
-
             UpdateCategoryHighlight();
+        }
+
+        private UIButton ChipButton(string title)
+        {
+            var b = UIButton.FromType(UIButtonType.System);
+            b.SetTitle(title, UIControlState.Normal);
+            b.SetTitleColor(Ink, UIControlState.Normal);
+            b.TitleLabel.Font = UIFont.SystemFontOfSize(13);
+            b.BackgroundColor = UIColor.White;
+            b.Layer.CornerRadius = 9f;
+            b.Layer.BorderWidth = 1f;
+            b.Layer.BorderColor = Line.CGColor;
+            return b;
         }
 
         private void UpdateCategoryHighlight()
         {
             for (int i = 0; i < _catButtons.Count; i++)
             {
-                bool on = i < Charsets.Order.Length && Charsets.Order[i] == _cat;
-                _catButtons[i].BackgroundColor = on ? _accent : UIColor.FromRGB(240, 238, 234);
-                _catButtons[i].SetTitleColor(on ? UIColor.White : UIColor.FromRGB(72, 69, 64), UIControlState.Normal);
+                var b = _catButtons[i];
+                bool on = i == _catIndex;
+                b.BackgroundColor = on ? Accent : UIColor.White;
+                b.SetTitleColor(on ? UIColor.White : Ink, UIControlState.Normal);
+                b.Layer.BorderColor = (on ? Accent : Line).CGColor;
             }
-        }
-
-        // ---------- 字符格 ----------
-
-        private void BuildCharGrid()
-        {
-            _charScroll = new UIScrollView
-            {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                ShowsVerticalScrollIndicator = true,
-            };
-            View.AddSubview(_charScroll);
-
-            NSLayoutConstraint.ActivateConstraints(new[]
-            {
-                _charScroll.TopAnchor.ConstraintEqualTo(_catScroll.BottomAnchor, 6f),
-                _charScroll.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor, 12f),
-                _charScroll.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor, -12f),
-                _charScroll.HeightAnchor.ConstraintEqualTo(92f),
-            });
         }
 
         private void ReloadChars()
         {
-            if (_charScroll == null) return;
+            foreach (var b in _charButtons) b.RemoveFromSuperview();
+            _charButtons.Clear();
+            _charItems.Clear();
 
-            foreach (var v in _charScroll.Subviews) v.RemoveFromSuperview();
-
-            string chars = Charsets.Get(_cat);
-            nfloat width = _charScroll.Bounds.Width;
-            if (width <= 0) width = UIScreen.MainScreen.Bounds.Width - 24;
-
-            const int cell = 40;
-            const int gap = 4;
-            int cols = Math.Max(4, (int)(((double)width + gap) / (cell + gap)));
-            int rows = (chars.Length + cols - 1) / cols;
-
-            for (int i = 0; i < chars.Length; i++)
+            string set = Charsets.Get(Charsets.Order[_catIndex]);
+            var en = System.Globalization.StringInfo.GetTextElementEnumerator(set);
+            int n = 0;
+            while (en.MoveNext() && n < 400)
             {
-                int r = i / cols, c = i % cols;
-                var b = new UIButton(UIButtonType.System)
-                {
-                    Frame = new CGRect(c * (cell + gap), r * (cell + gap), cell, cell),
-                    BackgroundColor = UIColor.White,
-                };
-                b.TitleLabel.Font = UIFont.SystemFontOfSize(22);
-                b.SetTitle(chars[i].ToString(), UIControlState.Normal);
-                b.SetTitleColor(_ink, UIControlState.Normal);
-                b.Layer.CornerRadius = 8;
-                b.Layer.BorderWidth = 1;
-                b.Layer.BorderColor = UIColor.FromRGB(232, 228, 222).CGColor;
+                _charItems.Add((string)en.Current);
+                n++;
+            }
 
-                string ch = chars[i].ToString();
-                b.TouchUpInside += (s, e) => _canvas.Add(ch);
+            float x = 0;
+            const float cell = 42f;
+            for (int i = 0; i < _charItems.Count; i++)
+            {
+                var b = UIButton.FromType(UIButtonType.System);
+                b.SetTitle(_charItems[i], UIControlState.Normal);
+                b.SetTitleColor(Ink, UIControlState.Normal);
+                b.TitleLabel.Font = UIFont.SystemFontOfSize(20);
+                b.BackgroundColor = UIColor.White;
+                b.Layer.CornerRadius = 8f;
+                b.Layer.BorderWidth = 1f;
+                b.Layer.BorderColor = Line.CGColor;
+                b.Frame = new CGRect(x, 0, cell - 4, cell - 4);
+
+                string ch = _charItems[i];
+                b.TouchUpInside += (s, e) => AddParts(ch);
 
                 _charScroll.AddSubview(b);
+                _charButtons.Add(b);
+                x += cell;
             }
 
-            _charScroll.ContentSize = new CGSize(width, rows * (cell + gap));
+            _charScroll.ContentSize = new CGSize(Math.Max(x, 1), cell);
+            _charScroll.ContentOffset = CGPoint.Empty;
         }
 
-        // ---------- 字码条 ----------
-
-        private void BuildCodeBar()
-        {
-            _codeLabel = new UILabel
-            {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                Font = UIFont.FromName("Menlo", 11) ?? UIFont.SystemFontOfSize(11),
-                TextColor = UIColor.FromRGB(120, 116, 110),
-                LineBreakMode = UILineBreakMode.TailTruncation,
-                Lines = 1,
-            };
-            _hintLabel = new UILabel
-            {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                Font = UIFont.SystemFontOfSize(11),
-                TextColor = UIColor.FromRGB(158, 152, 144),
-                Text = "点字符落到画布 · 拖动移动 · 双指缩放/旋转",
-            };
-
-            View.AddSubviews(_codeLabel, _hintLabel);
-
-            NSLayoutConstraint.ActivateConstraints(new[]
-            {
-                _codeLabel.TopAnchor.ConstraintEqualTo(_charScroll.BottomAnchor, 6f),
-                _codeLabel.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor, 14f),
-                _codeLabel.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor, -14f),
-
-                _hintLabel.TopAnchor.ConstraintEqualTo(_codeLabel.BottomAnchor, 2f),
-                _hintLabel.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor, 14f),
-                _hintLabel.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor, -14f),
-            });
-        }
-
-        private void UpdateCodeLabel()
-        {
-            if (_canvas.Parts.Count == 0)
-            {
-                _codeLabel.Text = "字码：（空）";
-                return;
-            }
-            string code = ZCode.Build(_canvas.Parts, _canvas.Ink);
-            _codeLabel.Text = code.Length > 120 ? code.Substring(0, 120) + "…" : code;
-        }
-
-        // ---------- 底部工具 ----------
+        // ---------------- 工具栏 ----------------
 
         private void BuildToolbar()
         {
-            var stack = new UIStackView
+            _toolScroll = new UIScrollView { ShowsHorizontalScrollIndicator = false };
+            View.AddSubview(_toolScroll);
+
+            _toolSelect = Tool("选择", () => SetCrop(false));
+            _toolCrop = Tool("裁剪", () => SetCrop(true));
+            _toolFlipH = Tool("左右翻转", () => { _model.FlipH(); _canvas.Refresh(); });
+            _toolFlipV = Tool("上下翻转", () => { _model.FlipV(); _canvas.Refresh(); });
+            _toolColor = Tool("调色", ShowColors);
+            _toolOutline = Tool("描边", () => { _model.Outline = !_model.Outline; SavePrefs(); _canvas.Refresh(); UpdateToolState(); });
+            _toolUndo = Tool("撤销", () => { _model.Undo(); _canvas.Refresh(); });
+            _toolRedo = Tool("重做", () => { _model.Redo(); _canvas.Refresh(); });
+            _toolCopy = Tool("复制", () => { _model.CopySelected(); UpdateStatus(); });
+            _toolPaste = Tool("粘贴", () => { _model.Paste(); _canvas.Refresh(); });
+            _toolDelete = Tool("删除", () => { _model.DeleteSelected(); _canvas.Refresh(); });
+            _toolClear = Tool("清除", ConfirmClear);
+            _toolMulti = Tool("多选", () => { _canvas.MultiSelect = !_canvas.MultiSelect; UpdateToolState(); });
+            _toolImage = Tool("图片", PickImage);
+
+            var all = new[] { _toolSelect, _toolCrop, _toolFlipH, _toolFlipV, _toolColor, _toolOutline,
+                              _toolUndo, _toolRedo, _toolCopy, _toolPaste, _toolDelete, _toolClear, _toolMulti, _toolImage };
+            float x = 0;
+            foreach (var b in all)
             {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                Axis = UILayoutConstraintAxis.Horizontal,
-                Distribution = UIStackViewDistribution.FillEqually,
-                Spacing = 6,
-            };
+                float bw0 = (float)b.IntrinsicContentSize.Width + 20;
+                b.Frame = new CGRect(x, 0, Math.Max(58f, bw0), 36);
+                _toolScroll.AddSubview(b);
+                x += (float)b.Frame.Width + 8;
+            }
+            _toolScroll.ContentSize = new CGSize(x, 36);
+            UpdateToolState();
+        }
 
-            stack.AddArrangedSubview(ToolButton("小", () => _canvas.NudgeSize(0.9f)));
-            stack.AddArrangedSubview(ToolButton("大", () => _canvas.NudgeSize(1.1f)));
-            stack.AddArrangedSubview(ToolButton("左转", () => _canvas.NudgeRotation(-15f)));
-            stack.AddArrangedSubview(ToolButton("右转", () => _canvas.NudgeRotation(15f)));
-            stack.AddArrangedSubview(ToolButton("删除", () => _canvas.DeleteSelected()));
-            stack.AddArrangedSubview(ToolButton("清空", ConfirmClear));
+        private UIButton Tool(string title, Action onTap)
+        {
+            var b = UIButton.FromType(UIButtonType.System);
+            b.SetTitle(title, UIControlState.Normal);
+            b.SetTitleColor(Ink, UIControlState.Normal);
+            b.TitleLabel.Font = UIFont.SystemFontOfSize(13);
+            b.BackgroundColor = UIColor.White;
+            b.Layer.CornerRadius = 9f;
+            b.Layer.BorderWidth = 1f;
+            b.Layer.BorderColor = Line.CGColor;
+            b.TouchUpInside += (s, e) => onTap();
+            return b;
+        }
 
-            View.AddSubview(stack);
+        private void SetCrop(bool on)
+        {
+            _canvas.CropMode = on;
+            UpdateToolState();
+            _canvas.Refresh();
+        }
 
-            var g = View.SafeAreaLayoutGuide;
-            NSLayoutConstraint.ActivateConstraints(new[]
+        private void UpdateToolState()
+        {
+            if (_canvas == null) return;
+
+            Highlight(_toolSelect, !_canvas.CropMode);
+            Highlight(_toolCrop, _canvas.CropMode);
+            Highlight(_toolOutline, _model.Outline);
+            Highlight(_toolMulti, _canvas.MultiSelect);
+        }
+
+        private static void Highlight(UIButton b, bool on)
+        {
+            if (b == null) return;
+            b.BackgroundColor = on ? Accent : UIColor.White;
+            b.SetTitleColor(on ? UIColor.White : Ink, UIControlState.Normal);
+            b.Layer.BorderColor = (on ? Accent : Line).CGColor;
+        }
+
+        // ---------------- 语言 / 文案 ----------------
+
+        public void ApplyLang()
+        {
+            _title.Text = Lang.T("造字器");
+            _settingsBtn.SetTitle(Lang.T("设置"), UIControlState.Normal);
+            _codeBtn.SetTitle(Lang.T("字码"), UIControlState.Normal);
+            _exportBtn.SetTitle(Lang.T("导出"), UIControlState.Normal);
+            _addBtn.SetTitle(Lang.T("添加"), UIControlState.Normal);
+            _input.Placeholder = Lang.T("搜索") + " / " + Lang.T("部件");
+
+            string[] catZh = Charsets.Order;
+            for (int i = 0; i < _catButtons.Count; i++)
+                _catButtons[i].SetTitle(Lang.T(catZh[i]), UIControlState.Normal);
+
+            SetToolTitle(_toolSelect, "选择");
+            SetToolTitle(_toolCrop, "裁剪");
+            SetToolTitle(_toolFlipH, "左右翻转");
+            SetToolTitle(_toolFlipV, "上下翻转");
+            SetToolTitle(_toolColor, "调色");
+            SetToolTitle(_toolOutline, "描边");
+            SetToolTitle(_toolUndo, "撤销");
+            SetToolTitle(_toolRedo, "重做");
+            SetToolTitle(_toolCopy, "复制");
+            SetToolTitle(_toolPaste, "粘贴");
+            SetToolTitle(_toolDelete, "删除");
+            SetToolTitle(_toolClear, "清除");
+            SetToolTitle(_toolMulti, "多选");
+            SetToolTitle(_toolImage, "图片");
+
+            UpdateStatus();
+            UpdateToolState();
+            RelayoutToolbar();
+        }
+
+        private static void SetToolTitle(UIButton b, string zh)
+        {
+            if (b == null) return;
+            b.SetTitle(Lang.T(zh), UIControlState.Normal);
+        }
+
+        private void RelayoutToolbar()
+        {
+            if (_toolScroll == null) return;
+            float x = 0;
+            foreach (var v in _toolScroll.Subviews)
             {
-                stack.TopAnchor.ConstraintEqualTo(_hintLabel.BottomAnchor, 8f),
-                stack.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor, 12f),
-                stack.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor, -12f),
-                stack.HeightAnchor.ConstraintEqualTo(42f),
-                stack.BottomAnchor.ConstraintLessThanOrEqualTo(g.BottomAnchor, -6f),
-            });
+                var b = v as UIButton;
+                if (b == null) continue;
+                float w = (float)Math.Max(58, (float)b.IntrinsicContentSize.Width + 20);
+                b.Frame = new CGRect(x, 0, w, 36);
+                x += w + 8;
+            }
+            _toolScroll.ContentSize = new CGSize(x, 36);
+        }
+
+        private void UpdateStatus()
+        {
+            if (_status == null) return;
+            string s = Lang.T("部件") + " " + _model.Parts.Count;
+            if (_model.Sel.Count > 0) s += " · " + Lang.T("已选") + " " + _model.Sel.Count;
+            _status.Text = s;
+            Highlight(_toolUndo, _model.CanUndo);
+            Highlight(_toolRedo, _model.CanRedo);
+        }
+
+        // ---------------- 添加部件 ----------------
+
+        private void AddFromInput()
+        {
+            string t = (_input.Text ?? "").Trim();
+            if (t.Length == 0) return;
+            AddParts(t);
+            _input.Text = "";
+            _input.ResignFirstResponder();
+        }
+
+        private void AddParts(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            // 输入多个字时按行排布，单个字放画布中心
+            var info = new System.Globalization.StringInfo(text);
+            int n = 0;
+            var en = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+            while (en.MoveNext()) n++;
+
+            if (n <= 1) _model.Add(text, 0.5f, 0.5f, 0.3f);
+            else _model.AddRow(text, 0.22f, 0.5f);
+
+            _canvas.Refresh();
         }
 
         private void ConfirmClear()
         {
-            if (_canvas.Parts.Count == 0) return;
-            var alert = UIAlertController.Create("清空画布", "这会移除全部部件，字码也会一起清掉。", UIAlertControllerStyle.Alert);
-            alert.AddAction(UIAlertAction.Create("取消", UIAlertActionStyle.Cancel, null));
-            alert.AddAction(UIAlertAction.Create("清空", UIAlertActionStyle.Destructive, _ => _canvas.ClearAll()));
+            var alert = UIAlertController.Create(Lang.T("清除"), Lang.T("清除") + "?", UIAlertControllerStyle.Alert);
+            alert.AddAction(UIAlertAction.Create(Lang.T("取消"), UIAlertActionStyle.Cancel, null));
+            alert.AddAction(UIAlertAction.Create(Lang.T("确定"), UIAlertActionStyle.Destructive, a =>
+            {
+                _model.ClearAll();
+                _canvas.Refresh();
+            }));
             PresentViewController(alert, true, null);
         }
 
-        // ---------- 字码面板 ----------
+        // ---------------- 调色 ----------------
 
-        private void ShowCodeSheet()
+        private void ShowColors()
         {
-            string code = ZCode.Build(_canvas.Parts, _canvas.Ink);
-            var sheet = new CodeSheetViewController(code);
-            sheet.OnImport = text =>
+            var sheet = new ColorSheetViewController(_model.Ink, ink =>
             {
-                var parts = ZCode.Parse(text);
-                if (parts.Count == 0)
-                {
-                    Alert("没有识别到字码", "字码要以 ZK1~ 开头，格式与桌面端一致。");
-                    return;
-                }
-                ZCode.Fit(parts);
-                _canvas.Parts.Clear();
-                _canvas.Parts.AddRange(parts);
-                _canvas.Selected = parts.Count > 0 ? parts[parts.Count - 1] : null;
+                if (_model.Sel.Count > 0) _model.SetInk(ink);
                 _canvas.Refresh();
-            };
+            });
+            sheet.ModalPresentationStyle = UIModalPresentationStyle.PageSheet;
             PresentViewController(sheet, true, null);
         }
 
-        // ---------- 导出 ----------
+        // ---------------- 字码 ----------------
 
-        private void ExportPng()
+        private void ShowCodeSheet()
         {
-            if (_canvas.Parts.Count == 0)
+            var sheet = new CodeSheetViewController(_model.BuildCode());
+            sheet.OnImport = raw =>
             {
-                Alert("画布是空的", "先点几个字符上去再导出。");
+                int n = _model.ImportCode(raw);
+                _canvas.Refresh();
+                if (n == 0) Toast("ZK1~ 解析失败");
+            };
+            var nav = new UINavigationController(sheet);
+            PresentViewController(nav, true, null);
+        }
+
+        // ---------------- 导出 ----------------
+
+        private void ShowExport()
+        {
+            if (_model.Parts.Count == 0) { Toast(Lang.T("无部件")); return; }
+
+            var menu = UIAlertController.Create(Lang.T("导出"), null, UIAlertControllerStyle.ActionSheet);
+            menu.AddAction(UIAlertAction.Create(Lang.T("保存") + " PNG → " + Lang.T("相册"), UIAlertActionStyle.Default, a => ExportPng(false)));
+            menu.AddAction(UIAlertAction.Create(Lang.T("导出") + " 透明 PNG", UIAlertActionStyle.Default, a => ExportPng(true)));
+            menu.AddAction(UIAlertAction.Create(Lang.T("分享"), UIAlertActionStyle.Default, a => SharePng()));
+            menu.AddAction(UIAlertAction.Create(Lang.T("取消"), UIAlertActionStyle.Cancel, null));
+            if (menu.PopoverPresentationController != null)
+                menu.PopoverPresentationController.SourceView = _exportBtn;
+            PresentViewController(menu, true, null);
+        }
+
+        private UIImage RenderImage(bool transparent)
+        {
+            var bytes = _model.RenderPng(1024, transparent);
+            using var data = NSData.FromArray(bytes);
+            return UIImage.LoadFromData(data);
+        }
+
+        private void ExportPng(bool transparent)
+        {
+            var img = RenderImage(transparent);
+            if (img == null) { Toast(Lang.T("无部件")); return; }
+            img.SaveToPhotosAlbum((image, error) =>
+            {
+                BeginInvokeOnMainThread(() =>
+                {
+                    if (error == null) Toast(Lang.T("已存到相册"));
+                    else Toast(error.LocalizedDescription);
+                });
+            });
+        }
+
+        private void SharePng()
+        {
+            var img = RenderImage(true);
+            if (img == null) return;
+            var act = new UIActivityViewController(new NSObject[] { img }, null);
+            if (act.PopoverPresentationController != null)
+                act.PopoverPresentationController.SourceView = _exportBtn;
+            PresentViewController(act, true, null);
+        }
+
+        // ---------------- 图片部件 ----------------
+
+        private void PickImage()
+        {
+            if (!UIImagePickerController.IsSourceTypeAvailable(UIImagePickerControllerSourceType.PhotoLibrary))
+            {
+                Toast("PhotoLibrary unavailable");
                 return;
             }
-
-            byte[] png = BoardRenderer.RenderPng(_canvas.Parts, 1024, _canvas.Ink, transparent: true);
-            string path = Path.Combine(Path.GetTempPath(), $"zizukuru-{DateTime.Now:yyyyMMdd-HHmmss}.png");
-            File.WriteAllBytes(path, png);
-
-            var url = NSUrl.FromFilename(path);
-            var share = new UIActivityViewController(new NSObject[] { url }, null);
-
-            if (share.PopoverPresentationController != null)
+            _picker = new UIImagePickerController
             {
-                share.PopoverPresentationController.SourceView = View;
-                share.PopoverPresentationController.SourceRect = new CGRect(View.Bounds.GetMidX(), View.Bounds.GetMidY(), 1, 1);
-            }
-            PresentViewController(share, true, null);
+                SourceType = UIImagePickerControllerSourceType.PhotoLibrary,
+            };
+            _picker.FinishedPickingMedia += OnPickedImage;
+            _picker.Canceled += (s, e) => _picker.DismissViewController(true, null);
+            PresentViewController(_picker, true, null);
         }
 
-        // ---------- 小工具 ----------
-
-        private UIButton SmallButton(string title, Action onTap)
+        private void OnPickedImage(object sender, UIImagePickerMediaPickedEventArgs e)
         {
-            var b = new UIButton(UIButtonType.System) { TranslatesAutoresizingMaskIntoConstraints = false };
-            b.SetTitle(title, UIControlState.Normal);
-            b.SetTitleColor(UIColor.White, UIControlState.Normal);
-            b.BackgroundColor = _accent;
-            b.Layer.CornerRadius = 8;
-            b.TitleLabel.Font = UIFont.SystemFontOfSize(13);
-            b.TouchUpInside += (s, e) => onTap();
-            return b;
+            var img = e.Info[UIImagePickerController.OriginalImage] as UIImage;
+            _picker.DismissViewController(true, null);
+            if (img == null) return;
+
+            string dir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            string path = Path.Combine(dir, "img_" + DateTime.Now.Ticks + ".png");
+            using (var data = img.AsPNG()) data.Save(path, true);
+
+            _model.AddImage(path, 0.4f);
+            _canvas.Refresh();
         }
 
-        private UIButton Chip(string title)
+        // ---------------- 设置 ----------------
+
+        private void OpenSettings()
         {
-            var b = new UIButton(UIButtonType.System);
-            b.SetTitle(title, UIControlState.Normal);
-            b.TitleLabel.Font = UIFont.SystemFontOfSize(13);
-            b.SetTitleColor(UIColor.FromRGB(72, 69, 64), UIControlState.Normal);
-            b.BackgroundColor = UIColor.FromRGB(240, 238, 234);
-            b.Layer.CornerRadius = 8;
-            b.WidthAnchor.ConstraintEqualTo(58f).Active = true;
-            return b;
+            var vc = new SettingsViewController(_model, () =>
+            {
+                ApplyLang();
+                _canvas.Refresh();
+            });
+            var nav = new UINavigationController(vc);
+            PresentViewController(nav, true, null);
         }
 
-        private UIButton ToolButton(string title, Action onTap)
+        private void Toast(string text)
         {
-            var b = new UIButton(UIButtonType.System);
-            b.SetTitle(title, UIControlState.Normal);
-            b.TitleLabel.Font = UIFont.SystemFontOfSize(14);
-            b.SetTitleColor(_ink, UIControlState.Normal);
-            b.BackgroundColor = UIColor.FromRGB(240, 238, 234);
-            b.Layer.CornerRadius = 10;
-            b.TouchUpInside += (s, e) => onTap();
-            return b;
-        }
-
-        private void Alert(string title, string message)
-        {
-            var alert = UIAlertController.Create(title, message, UIAlertControllerStyle.Alert);
-            alert.AddAction(UIAlertAction.Create("好", UIAlertActionStyle.Default, null));
+            var alert = UIAlertController.Create(null, text, UIAlertControllerStyle.Alert);
+            alert.AddAction(UIAlertAction.Create(Lang.T("确定"), UIAlertActionStyle.Default, null));
             PresentViewController(alert, true, null);
+        }
+
+        // ---------------- 布局 ----------------
+
+        public override void ViewDidLayoutSubviews()
+        {
+            base.ViewDidLayoutSubviews();
+
+            var b = View.Bounds;
+            nfloat top = View.SafeAreaInsets.Top;
+            nfloat bottom = View.SafeAreaInsets.Bottom;
+
+            const float headerH = 46f;
+            const float inputH = 38f;
+            const float catH = 34f;
+            const float charH = 46f;
+            const float toolH = 44f;
+
+            nfloat y = top + 6;
+
+            float bw = 68f;
+            _settingsBtn.Frame = new CGRect((float)b.Width - bw * 3 - 12 - 24, y, bw, 32);
+            _codeBtn.Frame = new CGRect((float)b.Width - bw * 2 - 8 - 16, y, bw, 32);
+            _exportBtn.Frame = new CGRect((float)b.Width - bw - 12, y, bw, 32);
+
+            _title.Frame = new CGRect(16, y - 2, _settingsBtn.Frame.X - 24, 24);
+            _status.Frame = new CGRect(16, y + 20, _settingsBtn.Frame.X - 24, 14);
+
+            y += 40;
+
+            nfloat paletteTop = b.Height - bottom - toolH - 10 - charH - catH - inputH - 10;
+
+            _canvas.Frame = new CGRect(0, y, b.Width, paletteTop - y - 8);
+
+            nfloat py = paletteTop;
+            _input.Frame = new CGRect(12, py, b.Width - 12 - 80, inputH);
+            _addBtn.Frame = new CGRect(b.Width - 74, py, 62, inputH);
+            py += inputH + 6;
+
+            _catScroll.Frame = new CGRect(0, py, b.Width, catH);
+            float cx = 12;
+            foreach (var chip in _catButtons)
+            {
+                float w = (float)chip.IntrinsicContentSize.Width + 22;
+                chip.Frame = new CGRect(cx, 0, w, catH - 2);
+                cx += w + 6;
+            }
+            _catScroll.ContentSize = new CGSize(cx, catH);
+
+            py += catH + 6;
+            _charScroll.Frame = new CGRect(0, py, b.Width, charH);
+
+            _toolScroll.Frame = new CGRect(12, b.Height - bottom - toolH + 2, b.Width - 24, toolH - 4);
+            RelayoutToolbar();
+            _canvas.Refresh();
         }
     }
 
-    /// <summary>字码查看 / 复制 / 导入面板。</summary>
+    /// <summary>字码查看 / 复制 / 导入。</summary>
     public class CodeSheetViewController : UIViewController
     {
         private readonly string _code;
-        private UITextView _text;
-
         public Action<string> OnImport;
+
+        private UITextView _text;
+        private UIButton _copy, _import;
 
         public CodeSheetViewController(string code)
         {
             _code = code ?? "";
-            ModalPresentationStyle = UIModalPresentationStyle.PageSheet;
         }
 
         public override void ViewDidLoad()
         {
             base.ViewDidLoad();
-            View.BackgroundColor = UIColor.White;
-
-            var title = new UILabel
-            {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                Text = "字码（ZK1~）",
-                Font = UIFont.BoldSystemFontOfSize(17),
-            };
+            View.BackgroundColor = UIColor.FromRGB(250, 249, 247);
+            Title = Lang.T("字码");
 
             _text = new UITextView
             {
-                TranslatesAutoresizingMaskIntoConstraints = false,
-                Font = UIFont.FromName("Menlo", 12) ?? UIFont.SystemFontOfSize(12),
-                Text = _code,
-                BackgroundColor = UIColor.FromRGB(247, 246, 243),
-                Layer = { CornerRadius = 8 },
+                BackgroundColor = UIColor.White,
+                Font = UIFont.FromName("Menlo", 11) ?? UIFont.SystemFontOfSize(11),
+                Text = string.IsNullOrEmpty(_code) ? Lang.T("无部件") : _code,
+                Editable = true,
+                TextContainerInset = new UIEdgeInsets(10, 10, 10, 10),
             };
+            _text.Layer.CornerRadius = 10f;
+            _text.Layer.BorderWidth = 1f;
+            _text.Layer.BorderColor = UIColor.FromRGB(233, 229, 222).CGColor;
+            View.AddSubview(_text);
 
-            var copy = MakeButton("复制", (s, e) =>
+            _copy = ActionButton(Lang.T("复制") + " " + Lang.T("字码"), UIColor.FromRGB(47, 111, 232));
+            _copy.TouchUpInside += (s, e) =>
             {
-                UIPasteboard.General.String = _text.Text;
-                Dismiss();
-            });
+                UIPasteboard.General.String = _text.Text ?? "";
+                Close();
+            };
+            View.AddSubview(_copy);
 
-            var import = MakeButton("导入到画布", (s, e) =>
+            _import = ActionButton(Lang.T("导入"), UIColor.FromRGB(28, 28, 34));
+            _import.TouchUpInside += (s, e) =>
             {
-                var text = _text.Text;
-                Dismiss();
-                OnImport?.Invoke(text);
-            });
+                var cb = OnImport;
+                string raw = _text.Text;
+                Close();
+                if (cb != null) cb(raw);
+            };
+            View.AddSubview(_import);
 
-            var close = MakeButton("关闭", (s, e) => Dismiss());
-
-            View.AddSubviews(title, _text, copy, import, close);
-
-            var g = View.SafeAreaLayoutGuide;
-            NSLayoutConstraint.ActivateConstraints(new[]
-            {
-                title.TopAnchor.ConstraintEqualTo(g.TopAnchor, 16f),
-                title.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor, 18f),
-
-                _text.TopAnchor.ConstraintEqualTo(title.BottomAnchor, 10f),
-                _text.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor, 16f),
-                _text.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor, -16f),
-                _text.BottomAnchor.ConstraintEqualTo(copy.TopAnchor, -12f),
-
-                copy.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor, 16f),
-                copy.HeightAnchor.ConstraintEqualTo(42f),
-                copy.BottomAnchor.ConstraintEqualTo(g.BottomAnchor, -16f),
-
-                import.LeadingAnchor.ConstraintEqualTo(copy.TrailingAnchor, 10f),
-                import.TrailingAnchor.ConstraintEqualTo(close.LeadingAnchor, -10f),
-                import.HeightAnchor.ConstraintEqualTo(42f),
-                import.BottomAnchor.ConstraintEqualTo(copy.BottomAnchor),
-                import.WidthAnchor.ConstraintEqualTo(copy.WidthAnchor),
-
-                close.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor, -16f),
-                close.HeightAnchor.ConstraintEqualTo(42f),
-                close.BottomAnchor.ConstraintEqualTo(copy.BottomAnchor),
-                close.WidthAnchor.ConstraintEqualTo(copy.WidthAnchor),
-            });
+            NavigationItem.RightBarButtonItem = new UIBarButtonItem(Lang.T("取消"), UIBarButtonItemStyle.Plain, (s, e) => Close());
         }
 
-        private UIButton MakeButton(string title, EventHandler onTap)
+        public override void ViewDidLayoutSubviews()
         {
-            var b = new UIButton(UIButtonType.System) { TranslatesAutoresizingMaskIntoConstraints = false };
+            base.ViewDidLayoutSubviews();
+            nfloat top = View.SafeAreaInsets.Top + 8;
+            nfloat w = View.Bounds.Width;
+            nfloat h = View.Bounds.Height - View.SafeAreaInsets.Bottom;
+            _text.Frame = new CGRect(16, top, w - 32, Math.Max(120, h - top - 130));
+            _copy.Frame = new CGRect(16, _text.Frame.Bottom + 12, w - 32, 44);
+            _import.Frame = new CGRect(16, _copy.Frame.Bottom + 8, w - 32, 44);
+        }
+
+        private static UIButton ActionButton(string title, UIColor bg)
+        {
+            var b = UIButton.FromType(UIButtonType.System);
             b.SetTitle(title, UIControlState.Normal);
-            b.BackgroundColor = UIColor.FromRGB(240, 238, 234);
-            b.Layer.CornerRadius = 10;
-            b.SetTitleColor(UIColor.FromRGB(28, 28, 34), UIControlState.Normal);
-            b.TitleLabel.Font = UIFont.SystemFontOfSize(15);
-            b.TouchUpInside += onTap;
+            b.SetTitleColor(UIColor.White, UIControlState.Normal);
+            b.BackgroundColor = bg;
+            b.Layer.CornerRadius = 10f;
+            b.TitleLabel.Font = UIFont.SystemFontOfSize(15, UIFontWeight.Medium);
             return b;
         }
 
-        private void Dismiss() => DismissViewController(true, null);
+        private void Close() => DismissViewController(true, null);
     }
 }
