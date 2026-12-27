@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-ios</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+
+    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
+
+    <RootNamespace>Zizukuru.IOS</RootNamespace>
+    <AssemblyName>Zizukuru</AssemblyName>
+
+    <ApplicationId>com.zizukuru.app</ApplicationId>
+    <ApplicationTitle>造字器</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>2.4.3</ApplicationDisplayVersion>
+
+    <!-- 产出未签名包，交给 Sideloadly 重新签名 -->
+    <EnableCodeSigning>false</EnableCodeSigning>
+    <CodesignRequireProvisioningProfile>false</CodesignRequireProvisioningProfile>
+
+    <MtouchLink>SdkOnly</MtouchLink>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp.Views.iOS" Version="2.88.9" />
+  </ItemGroup>
+
+  <!-- 图标以散装 PNG 打进 App 根目录，Info.plist 用 CFBundleIconFiles 引用 -->
+  <ItemGroup>
+    <BundleResource Include="AppIcon.png">
+      <LogicalName>AppIcon.png</LogicalName>
+    </BundleResource>
+  </ItemGroup>
+
+</Project>
