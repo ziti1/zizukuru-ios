@@ -2,14 +2,13 @@ using System;
 using System.Collections.Generic;
 using CoreGraphics;
 using SkiaSharp;
-using SkiaSharp.Views.iOS;
 using UIKit;
 using Zizukuru.Core;
 
 namespace Zizukuru.IOS
 {
-    /// <summary>画布：负责渲染、点选、拖动、双指缩放与旋转。</summary>
-    public class CanvasView : SKCanvasView
+    /// <summary>画布：SkiaSharp 离屏渲染成位图，再交给 UIView 上屏。不依赖 SkiaSharp.Views.iOS。</summary>
+    public class CanvasView : UIView
     {
         public const float PadPoints = 14f;
 
@@ -25,29 +24,70 @@ namespace Zizukuru.IOS
         private nfloat _lastScale = 1f;
         private nfloat _lastRotation;
 
+        private SKBitmap _bitmap;
+        private CGBitmapContext _bitmapContext;
+
         public CanvasView()
         {
             BackgroundColor = UIColor.White;
+            Opaque = true;
             SetupGestures();
-            PaintSurface += OnPaint;
         }
 
         public float Side => Math.Max(60f, (float)Math.Min((double)Bounds.Width, (double)Bounds.Height) - PadPoints * 2f);
 
         public CGPoint Origin => new CGPoint(((double)Bounds.Width - Side) / 2.0, ((double)Bounds.Height - Side) / 2.0);
 
-        private void OnPaint(object sender, SKPaintSurfaceEventArgs e)
+        public override void Draw(CGRect rect)
         {
-            var canvas = e.Surface.Canvas;
-            canvas.Clear(SKColors.White);
-            var org = Origin;
-            BoardRenderer.DrawBoard(canvas, Parts, Side, (float)org.X, (float)org.Y, Ink, Selected);
+            var ctx = UIGraphics.GetCurrentContext();
+            if (ctx == null) return;
+
+            var image = RenderImage();
+            if (image == null) return;
+
+            // UIKit 的绘制坐标系是 y 向下，CGImage 直接画会上下颠倒，这里翻转回来。
+            ctx.SaveState();
+            ctx.TranslateCTM(0, Bounds.Height);
+            ctx.ScaleCTM(1f, -1f);
+            ctx.DrawImage(new CGRect(0, 0, Bounds.Width, Bounds.Height), image);
+            ctx.RestoreState();
+        }
+
+        private CGImage RenderImage()
+        {
+            int w = (int)Math.Max(1, Math.Round((double)Bounds.Width));
+            int h = (int)Math.Max(1, Math.Round((double)Bounds.Height));
+            if (w <= 1 || h <= 1) return null;
+
+            if (_bitmap == null || _bitmap.Width != w || _bitmap.Height != h)
+            {
+                if (_bitmapContext != null) { _bitmapContext.Dispose(); _bitmapContext = null; }
+                if (_bitmap != null) { _bitmap.Dispose(); _bitmap = null; }
+
+                _bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
+                _bitmapContext = new CGBitmapContext(
+                    _bitmap.GetPixels(), w, h, 8, _bitmap.RowBytes,
+                    CGColorSpace.CreateDeviceRGB(),
+                    CGBitmapFlags.PremultipliedFirst | CGBitmapFlags.ByteOrder32Little);
+            }
+
+            using (var canvas = new SKCanvas(_bitmap))
+            {
+                canvas.Clear(SKColors.White);
+                var org = Origin;
+                BoardRenderer.DrawBoard(canvas, Parts, Side, (float)org.X, (float)org.Y, Ink, Selected);
+                canvas.Flush();
+            }
+
+            return _bitmapContext.ToImage();
         }
 
         public void Refresh()
         {
             SetNeedsDisplay();
-            Changed?.Invoke(this, EventArgs.Empty);
+            var handler = Changed;
+            if (handler != null) handler(this, EventArgs.Empty);
         }
 
         public Part HitTest(CGPoint pointInView)

@@ -21,11 +21,15 @@
     <EnableCodeSigning>false</EnableCodeSigning>
     <CodesignRequireProvisioningProfile>false</CodesignRequireProvisioningProfile>
 
+    <!-- 老 SDK 上的链接器开关；新 SDK 忽略即可，避免报未知属性 -->
     <MtouchLink>SdkOnly</MtouchLink>
+
+    <!-- 不因为目标框架生命周期告警而中断构建 -->
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="SkiaSharp.Views.iOS" Version="2.88.9" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
   </ItemGroup>
 
   <!-- 图标以散装 PNG 打进 App 根目录，Info.plist 用 CFBundleIconFiles 引用 -->
